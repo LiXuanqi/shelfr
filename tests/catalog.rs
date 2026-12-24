@@ -290,3 +290,64 @@ fn skillbook_requires_version_name_and_nonempty_description() {
         assert!(matches!(discover(tmp.path()), Err(Error::Manifest { .. })));
     }
 }
+
+#[test]
+fn piped_search_and_inspection_keep_complete_plain_content() {
+    let home = tempfile::tempdir().unwrap();
+    connect(&home, "writing", "dev");
+    let (out, err) = run(&home, &["search", "prose"], 0);
+    assert_eq!(
+        out,
+        "dev/@writing\tEdit prose and write technical documentation.\n"
+    );
+    assert_eq!(err, "");
+    let show = run(&home, &["show", "unslop"], 0).0;
+    assert!(show.contains("Instructions\n---\nname: unslop"));
+    assert_eq!(run(&home, &["show", "unslop", "--full"], 0).0, show);
+    let colored = run(&home, &["search", "--color=always", "prose"], 0).0;
+    assert!(colored.contains("\x1b["));
+    assert_eq!(
+        run(&home, &["--color", "never", "search", "prose"], 0).0,
+        out
+    );
+    let (out, err) = run(&home, &["search", "-v"], 0);
+    assert!(err.contains("Searching dev") && err.contains("Elapsed"));
+    assert!(!out.contains("Elapsed"));
+    run(&home, &["search", "-q", "-v"], 2);
+}
+
+#[test]
+fn presentation_flags_do_not_change_json() {
+    let home = tempfile::tempdir().unwrap();
+    connect(&home, "writing", "dev");
+    for args in [
+        &["search"][..],
+        &["show", "x-mode"],
+        &["registry", "list"],
+        &["add", "@writing", "--dry-run"],
+        &["list"],
+    ] {
+        let baseline = json_result(&home, args);
+        for verbosity in ["-q", "-v"] {
+            let flags = [&["--color", "always", "--full", verbosity][..], args].concat();
+            assert_eq!(json_result(&home, &flags), baseline);
+        }
+    }
+    let (out, err) = run(
+        &home,
+        &["--color", "always", "--json", "show", "missing"],
+        1,
+    );
+    assert!(out.is_empty() && !err.contains('\x1b') && err.contains("shelfr search"));
+}
+
+#[test]
+fn empty_registry_and_missing_result_are_distinct() {
+    let home = tempfile::tempdir().unwrap();
+    assert_eq!(run(&home, &["search"], 0).0, "No connected registries.\n");
+    connect(&home, "writing", "dev");
+    assert_eq!(
+        run(&home, &["search", "missing"], 0).0,
+        "No matching skills or skillbooks.\n"
+    );
+}

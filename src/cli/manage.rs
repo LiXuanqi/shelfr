@@ -1,4 +1,8 @@
-use super::local::{catalog, choose, clean, emit};
+use super::{
+    local::{catalog, choose, emit},
+    output::{BAD, DIM, OK, PATH, STRONG, Ui, WARN, clean, count},
+};
+use shelfr::install::Action;
 use shelfr::{
     Catalog, Error, Paths, Registries,
     install::{self, Plan, Selection},
@@ -26,6 +30,7 @@ pub(super) struct Args {
     /// Take ownership of matching unmanaged skills without rewriting them.
     #[arg(long)]
     adopt: bool,
+    /// Confirm ordinary changes. Adoption needs separate consent.
     #[arg(long)]
     yes: bool,
     #[arg(short = 'g', long)]
@@ -102,74 +107,205 @@ fn selections(args: &mut Args, paths: &Paths, interactive: bool) -> Result<Vec<S
         .collect())
 }
 
-fn render(plan: &Plan) {
-    for warning in &plan.warnings {
-        println!("Warning: {}", clean(warning));
-    }
-    for change in plan
-        .changes
-        .iter()
-        .filter(|c| c.action != install::Action::Adopt)
-    {
-        render_change(plan, change);
-    }
-    if plan.adoptions().next().is_some() {
-        println!("Eligible for adoption:");
-        for change in plan.adoptions() {
-            render_change(plan, change);
-        }
+fn mode_label(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Link => "symlink",
+        Mode::Copy => "copy",
     }
 }
 
-fn render_change(plan: &Plan, change: &install::Change) {
-    let item = &change.installation;
-    println!("{:?} {} ({:?})", change.action, item.name, item.mode);
-    println!("  Source: {}", clean(&item.source.to_string_lossy()));
-    println!(
-        "  Destination: {}",
-        clean(&item.destination.to_string_lossy())
-    );
-    if let Some(target) = &item.target {
-        println!("  Target: {}", clean(&target.to_string_lossy()));
+fn summary(plan: &Plan, removing: bool) -> String {
+    let mut parts = Vec::new();
+    let changed = plan
+        .changes
+        .iter()
+        .filter(|c| !removing && c.action == Action::Unchanged && c.owners != c.previous_owners)
+        .count();
+    for (action, label) in [
+        (Action::Add, "to install"),
+        (Action::Replace, "to replace"),
+        (Action::Remove, "to remove"),
+        (Action::Adopt, "to adopt"),
+        (
+            Action::Unchanged,
+            if removing { "retained" } else { "unchanged" },
+        ),
+        (Action::Blocked, "blocked"),
+    ] {
+        let mut n = plan.changes.iter().filter(|c| c.action == action).count();
+        if action == Action::Unchanged {
+            n -= changed;
+        }
+        if n > 0 {
+            parts.push(format!("{n} {label}"));
+        }
     }
-    if change.owners != change.previous_owners && !change.previous_owners.is_empty() {
-        println!(
-            "  Previous owners: {}",
-            change
+    if changed > 0 {
+        parts.push(count(changed, "ownership change"));
+    }
+    parts.join(" · ")
+}
+
+fn render(ui: &Ui, plan: &Plan, paths: &Paths, removing: bool, dry: bool) {
+    let title = if removing {
+        "Removal plan"
+    } else {
+        "Installation plan"
+    };
+    println!(
+        "{}{}",
+        ui.style(STRONG, title),
+        if dry {
+            ui.style(WARN, "  DRY RUN")
+        } else {
+            String::new()
+        }
+    );
+    for warning in &plan.warnings {
+        println!("{} {}", ui.style(WARN, "Warning:"), clean(warning));
+    }
+    ui.location("Destination", &paths.skills);
+    let sources = plan
+        .changes
+        .iter()
+        .map(|c| &c.installation.source)
+        .collect::<BTreeSet<_>>();
+    for adopting in [false, true] {
+        if adopting && plan.adoptions().next().is_some() {
+            println!("\n{}", ui.style(STRONG, "Eligible for adoption"));
+        }
+        for source in &sources {
+            for mode in [Mode::Link, Mode::Copy] {
+                let group = plan
+                    .changes
+                    .iter()
+                    .filter(|c| {
+                        c.installation.source == **source
+                            && c.installation.mode == mode
+                            && (c.action == Action::Adopt) == adopting
+                    })
+                    .collect::<Vec<_>>();
+                if group.is_empty() {
+                    continue;
+                }
+                ui.location("Source", source);
+                ui.field("Mode", mode_label(mode));
+                if mode == Mode::Copy
+                    && let Some(rev) = plan.proposed.copy_revisions.get(*source)
+                {
+                    ui.field("Revision", rev);
+                }
+                let common = source.join("skills");
+                if mode == Mode::Link
+                    && group.iter().any(|c| {
+                        c.installation.target.as_ref() == Some(&common.join(&c.installation.name))
+                    })
+                {
+                    ui.location("Link targets", &common);
+                }
+                println!();
+                for change in group {
+                    render_change(ui, change, removing);
+                }
+                println!();
+            }
+        }
+    }
+    println!("{}", ui.style(STRONG, &summary(plan, removing)));
+    if dry || plan.blocked {
+        println!("No changes made.");
+    }
+    if plan.blocked {
+        ui.hint("Inspect the conflicting paths and resolve differences before retrying.");
+    }
+}
+
+fn render_change(ui: &Ui, change: &install::Change, removing: bool) {
+    let item = &change.installation;
+    let ownership = change.previous_owners != change.owners;
+    let (style, label) = match change.action {
+        Action::Add => (OK, "+ Install"),
+        Action::Remove => (BAD, "− Remove"),
+        Action::Replace => (WARN, "~ Replace"),
+        Action::Adopt => (PATH, "↳ Adopt"),
+        Action::Blocked => (BAD, "! Blocked"),
+        Action::Unchanged if removing => (DIM, "· Retain"),
+        Action::Unchanged if ownership => (PATH, "~ Owners"),
+        Action::Unchanged => (DIM, "· Unchanged"),
+    };
+    println!(
+        "  {}  {}",
+        ui.style(style, &format!("{label:<11}")),
+        ui.style(STRONG, &item.name)
+    );
+    let detail = ui.full || ui.verbose || matches!(change.action, Action::Adopt | Action::Blocked);
+    if detail {
+        ui.location("Destination", &item.destination);
+    }
+    if let Some(target) = &item.target
+        && (detail || target != &item.source.join("skills").join(&item.name))
+    {
+        ui.location("Target", target);
+    }
+    if ownership && !change.previous_owners.is_empty() && (detail || !removing) {
+        ui.field(
+            "Was owned by",
+            &change
                 .previous_owners
                 .iter()
                 .cloned()
                 .collect::<Vec<_>>()
-                .join(", ")
+                .join(", "),
         );
     }
-    println!(
-        "  Owners: {}",
-        change.owners.iter().cloned().collect::<Vec<_>>().join(", ")
-    );
+    if removing && !detail && change.action == Action::Unchanged {
+        let why = change
+            .owners
+            .iter()
+            .map(|o| {
+                if *o == item.name {
+                    "direct request"
+                } else {
+                    o.as_str()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        println!("    Required by {why}");
+    } else if !change.owners.is_empty()
+        && (detail
+            || !change.previous_owners.is_empty() && ownership
+            || removing
+            || change.owners.len() != 1
+            || !change.owners.contains(&item.name))
+    {
+        println!(
+            "    Owners: {}",
+            change.owners.iter().cloned().collect::<Vec<_>>().join(", ")
+        );
+    }
     if !item.dependencies.is_empty() {
-        println!("  Requires: {}", item.dependencies.join(", "));
+        ui.field("Requires", &item.dependencies.join(", "));
     }
     if let Some(files) = &item.inventory {
-        if let Some(revision) = plan.proposed.copy_revisions.get(&item.source) {
-            println!("  Revision: {revision}");
-        }
         for path in files.keys() {
-            println!("  File: {}", clean(&path.to_string_lossy()));
+            ui.location("File", path);
         }
     }
     for path in &change.excluded {
-        println!("  Excluded: {}", clean(&path.to_string_lossy()));
+        ui.location("Excluded", path);
     }
     if let Some(reason) = &change.reason {
-        println!("  {}", clean(reason));
+        ui.paragraph(reason);
     }
 }
 
 #[derive(clap::Args)]
 pub(super) struct RemoveArgs {
+    /// Preview removals and retained skills without changing anything.
     #[arg(long)]
     dry_run: bool,
+    /// Confirm the removal plan.
     #[arg(long)]
     yes: bool,
     #[arg(short = 'g', long)]
@@ -178,10 +314,10 @@ pub(super) struct RemoveArgs {
     items: Vec<String>,
 }
 
-fn list(paths: &Paths, json: bool) -> Result<(), Error> {
+fn list(paths: &Paths, ui: &Ui) -> Result<(), Error> {
     let state = shelfr::state::State::load(paths)?;
     let owners = state.owners()?;
-    if json {
+    if ui.json {
         return emit(
             &serde_json::json!({"requests":state.requests, "installations":state.installations,
         "copy_revisions":state.copy_revisions, "owners":owners}),
@@ -189,43 +325,75 @@ fn list(paths: &Paths, json: bool) -> Result<(), Error> {
     }
     if state.installations.is_empty() {
         println!("No installed skills.");
+        ui.hint("Run shelfr search to find skills.");
+        return Ok(());
     }
+    if !ui.quiet {
+        println!("{} installed", count(state.installations.len(), "skill"));
+    }
+    let aliases = Registries::load(paths)
+        .and_then(|r| r.sources())
+        .unwrap_or_default();
     for source in state
         .installations
         .iter()
         .map(|i| &i.source)
         .collect::<BTreeSet<_>>()
     {
-        println!("{}", clean(&source.to_string_lossy()));
+        let alias = aliases
+            .iter()
+            .find(|(_, p)| *p == source)
+            .map(|(a, _)| a.as_str())
+            .unwrap_or("Local source");
+        println!(
+            "\n{}  {}",
+            ui.style(STRONG, alias),
+            ui.style(PATH, &ui.path(source))
+        );
         if let Some(revision) = state.copy_revisions.get(source) {
-            println!("  Copy revision: {}", clean(revision));
+            ui.field("Copy revision", revision);
         }
-        for item in state.installations.iter().filter(|i| &i.source == source) {
-            let mode = match item.mode {
-                Mode::Link => "live link",
-                Mode::Copy => "copy",
-            };
-            println!(
-                "  {} ({mode}) — required by {}",
-                item.name,
-                owners[&item.name]
+        let rows = state
+            .installations
+            .iter()
+            .filter(|i| &i.source == source)
+            .map(|item| {
+                let labels = owners[&item.name]
                     .iter()
-                    .cloned()
+                    .map(|s| {
+                        if *s == item.name {
+                            "direct"
+                        } else {
+                            s.as_str()
+                        }
+                    })
                     .collect::<Vec<_>>()
-                    .join(", ")
-            );
+                    .join(", ");
+                [item.name.clone(), mode_label(item.mode).into(), labels]
+            })
+            .collect::<Vec<_>>();
+        ui.table(["SKILL", "MODE", "REQUIRED BY"], &rows);
+        if ui.verbose {
+            for item in state.installations.iter().filter(|i| &i.source == source) {
+                ui.location("Destination", &item.destination);
+                if let Some(target) = &item.target {
+                    ui.location("Target", target);
+                }
+            }
         }
     }
     Ok(())
 }
 
-pub(super) fn run(mut cmd: super::Command, json: bool, interactive: bool) -> Result<(), Error> {
+pub(super) fn run(mut cmd: super::Command, ui: &Ui) -> Result<(), Error> {
     use super::Command::*;
+    let (json, interactive) = (ui.json, ui.interactive);
+    let removing = matches!(cmd, Remove(_));
     let home = std::env::home_dir()
         .ok_or_else(|| Error::Unavailable("home directory unavailable".into()))?;
     let paths = Paths::for_home(&home);
     let (dry_run, yes) = match &cmd {
-        List => return list(&paths, json),
+        List => return list(&paths, ui),
         Add(args) => {
             if args.link && args.items.iter().any(|item| item.starts_with("github:")) {
                 return Err(Error::Input("--link requires a local source".into()));
@@ -264,10 +432,7 @@ pub(super) fn run(mut cmd: super::Command, json: bool, interactive: bool) -> Res
         }
     };
     if !json {
-        if dry_run {
-            println!("Dry run — no files changed");
-        }
-        render(&plan);
+        render(ui, &plan, &paths, removing, dry_run);
     } else if dry_run || plan.blocked {
         emit(&plan)?;
     }
@@ -297,13 +462,36 @@ pub(super) fn run(mut cmd: super::Command, json: bool, interactive: bool) -> Res
         }
         adoption = install::Adoption::Allow;
     }
-    if !yes && !confirm("Apply these changes?")? {
+    let question = if removing {
+        "Apply this removal plan?"
+    } else {
+        "Apply this installation plan?"
+    };
+    if !yes && !confirm(question)? {
         eprintln!("Cancelled.");
         return Ok(());
     }
     install::apply(&paths, &plan, adoption, || build(false))?;
     if json {
         emit(&plan)?;
+    } else if !ui.quiet {
+        let n = plan
+            .changes
+            .iter()
+            .filter(|c| c.action != Action::Unchanged || c.owners != c.previous_owners)
+            .count();
+        let message = if n > 0 && plan.changes.iter().all(|c| c.action == Action::Add) {
+            format!("Installed {}.", count(n, "skill"))
+        } else if n > 0 && plan.changes.iter().all(|c| c.action == Action::Remove) {
+            format!("Removed {}.", count(n, "skill"))
+        } else if n == 0 && !plan.warnings.is_empty() {
+            "Plan complete.".into()
+        } else if n == 0 {
+            "Already up to date.".into()
+        } else {
+            format!("Applied {}.", count(n, "change"))
+        };
+        println!("{} {message}", ui.style(OK, "✓"));
     }
     Ok(())
 }

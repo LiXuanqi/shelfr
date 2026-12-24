@@ -29,6 +29,14 @@ To try a local collection instead, run `mise run playground -- ../xstack` from t
 
 Exit discards the temporary home and registry. The shell still has your normal filesystem permissions. Use trusted inputs and stay inside the temporary directory. Cargo keeps its usual build cache.
 
+## Reading the output
+
+In a terminal, `shelfr search` groups books and skills and shows a short description for each hit. Narrow windows switch to stacked results. Use `shelfr search --full` for unabridged descriptions or `shelfr show x-mode --full` to read the instructions. Add `--full` to a dry run for individual paths and targets.
+
+Use `-q` to hide routine messages while retaining prompts, warnings and reviews. Use `-v` for paths and timing. Color follows the terminal and `NO_COLOR` by default. Override it with `--color always` or `--color never`.
+
+Pipes receive complete plain text by default. Use `--json` for scripts. It disables prompts and keeps presentation flags out of the data.
+
 ## Development checks
 
 | Task | What it runs |

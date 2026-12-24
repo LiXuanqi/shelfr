@@ -1,4 +1,7 @@
-use super::Command;
+use super::{
+    Command,
+    output::{DIM, OK, STRONG, Ui, WARN, clean, count},
+};
 use serde::Serialize;
 use serde_json::json;
 use shelfr::{Catalog, Error, Paths, Registries, discover, valid_name, validate_alias};
@@ -19,12 +22,6 @@ pub(super) enum Registry {
     List,
     /// Disconnect an alias without touching its checkout.
     Remove { alias: String },
-}
-
-pub(super) fn clean(text: &str) -> String {
-    text.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect()
 }
 
 pub(super) fn emit(data: &impl Serialize) -> Result<(), Error> {
@@ -49,7 +46,8 @@ pub(super) fn catalog(root: &Path) -> Result<Catalog, Error> {
     Ok(catalog)
 }
 
-fn registry(action: Registry, mut config: Registries, json: bool) -> Result<(), Error> {
+fn registry(action: Registry, mut config: Registries, ui: &Ui) -> Result<(), Error> {
+    let json = ui.json;
     let (action, name, root) = match action {
         Registry::Add { source, alias } => {
             let (name, root) = config.add(&source, alias.as_deref())?;
@@ -61,30 +59,50 @@ fn registry(action: Registry, mut config: Registries, json: bool) -> Result<(), 
         }
         Registry::List => {
             let mut rows = vec![];
+            let mut table = vec![];
             for (alias, root) in config.sources()? {
                 let (status, skills, books) = match catalog(&root) {
                     Ok(c) => ("available", c.skills.len(), c.books.len()),
                     Err(err) => {
-                        eprintln!("warning: {alias}: {}", clean(&err.to_string()));
+                        ui.diagnostic(WARN, "warning:", &format!("{alias}: {err}"));
                         ("unavailable", 0, 0)
                     }
                 };
                 if json {
                     rows.push(json!({"alias":alias,"source":root,"status":status,"skills":skills,"skillbooks":books}));
                 } else {
-                    println!(
-                        "{alias}\t{}\t{status}\t{skills} skills, {books} skillbooks",
-                        clean(&root.to_string_lossy())
-                    );
+                    table.push([
+                        alias,
+                        ui.path(&root),
+                        skills.to_string(),
+                        books.to_string(),
+                        status.into(),
+                    ]);
                 }
             }
-            return if json { emit(&rows) } else { Ok(()) };
+            if json {
+                return emit(&rows);
+            }
+            if table.is_empty() {
+                println!("No connected registries.");
+                ui.hint("Run shelfr registry add <directory> to connect one.");
+            } else {
+                ui.table(["REGISTRY", "SOURCE", "SKILLS", "BOOKS", "STATUS"], &table);
+            }
+            return Ok(());
         }
     };
     if json {
         emit(&json!({"action":action,"alias":name,"source":root}))
     } else {
-        println!("{action} {name} ({})", clean(&root.to_string_lossy()));
+        if !ui.quiet {
+            println!(
+                "{} {action} {}  {}",
+                ui.style(OK, "✓"),
+                ui.style(STRONG, &name),
+                ui.path(&root)
+            );
+        }
         Ok(())
     }
 }
@@ -97,15 +115,19 @@ struct Entry {
     source: PathBuf,
 }
 
-fn search(config: &Registries, query: Option<String>, json: bool) -> Result<(), Error> {
+fn search(config: &Registries, query: Option<String>, ui: &Ui) -> Result<(), Error> {
     let query = query.unwrap_or_default().to_lowercase();
     let mut rows = vec![];
     let mut incomplete = false;
-    for (alias, root) in config.sources()? {
-        let catalog = match catalog(&root) {
+    let sources = config.sources()?;
+    for (alias, root) in &sources {
+        if ui.verbose && !ui.json {
+            eprintln!("Searching {alias}  {}", ui.path(root));
+        }
+        let catalog = match catalog(root) {
             Ok(c) => c,
             Err(err) => {
-                eprintln!("warning: {alias}: {}", clean(&err.to_string()));
+                ui.diagnostic(WARN, "warning:", &format!("{alias}: {err}"));
                 incomplete = true;
                 continue;
             }
@@ -128,14 +150,49 @@ fn search(config: &Registries, query: Option<String>, json: bool) -> Result<(), 
             }
         }
     }
-    if json {
+    if ui.json {
         emit(&rows)?;
     } else if rows.is_empty() {
-        println!("No matching skills or skillbooks.");
-    } else {
-        for row in rows {
-            println!("{}\t{}", row.qualified_name, clean(&row.description));
+        if sources.is_empty() {
+            println!("No connected registries.");
+            ui.hint("Run shelfr registry add <directory> to start searching.");
+        } else {
+            println!("No matching skills or skillbooks.");
+            if !query.is_empty() {
+                ui.hint("Run shelfr search to see all entries.");
+            }
         }
+    } else {
+        let books = rows.iter().filter(|r| r.kind == "skillbook").count();
+        if ui.tty && !ui.quiet {
+            let mut totals = vec![];
+            if books > 0 {
+                totals.push(count(books, "skillbook"));
+            }
+            if rows.len() > books {
+                totals.push(count(rows.len() - books, "skill"));
+            }
+            let n = rows
+                .iter()
+                .map(|r| &r.source)
+                .collect::<std::collections::BTreeSet<_>>()
+                .len();
+            totals.push(if n == 1 {
+                "1 registry".into()
+            } else {
+                format!("{n} registries")
+            });
+            println!("{}", totals.join(" · "));
+        }
+        for (kind, title) in [("skillbook", "SKILLBOOKS"), ("skill", "SKILLS")] {
+            let group: Vec<_> = rows
+                .iter()
+                .filter(|r| r.kind == kind)
+                .map(|r| (r.qualified_name.clone(), r.description.clone()))
+                .collect();
+            ui.section(title, &group, &query);
+        }
+        ui.hint("Run shelfr show <name> for details.");
     }
     if incomplete {
         return Err(Error::Unavailable(
@@ -173,7 +230,7 @@ pub(super) fn choose(choices: &[String], interactive: bool) -> Result<usize, Err
         .ok_or_else(ambiguous)
 }
 
-fn show(config: &Registries, item: &str, json: bool, interactive: bool) -> Result<(), Error> {
+fn show(config: &Registries, item: &str, ui: &Ui, paths: &Paths) -> Result<(), Error> {
     let (registry, name) = item
         .split_once('/')
         .map_or((None, item), |(a, n)| (Some(a), n));
@@ -199,18 +256,20 @@ fn show(config: &Registries, item: &str, json: bool, interactive: bool) -> Resul
         }
     }
     if matches.is_empty() {
-        return Err(Error::Unavailable(format!("item '{item}' not found")));
+        return Err(Error::Unavailable(format!(
+            "item '{item}' not found. Run shelfr search to see available names."
+        )));
     }
     let names: Vec<_> = matches.iter().map(|m| m.0.clone()).collect();
     let (qualified, source, catalog, description) =
-        matches.swap_remove(choose(&names, interactive)?);
+        matches.swap_remove(choose(&names, ui.interactive)?);
     let info = catalog.inspect(&source, name)?;
     let kind = if name.starts_with('@') {
         "skillbook"
     } else {
         "skill"
     };
-    if json {
+    if ui.json {
         #[derive(Serialize)]
         struct Details<'a> {
             qualified_name: String,
@@ -230,44 +289,102 @@ fn show(config: &Registries, item: &str, json: bool, interactive: bool) -> Resul
             info,
         });
     }
+    let state = shelfr::state::State::load(paths)?;
+    use shelfr::state::Mode;
+    let book = name.starts_with('@');
+    let mode = if book {
+        state
+            .requests
+            .iter()
+            .find(|r| r.source == source && r.label() == name)
+            .map(|r| r.mode)
+    } else {
+        state
+            .installations
+            .iter()
+            .find(|i| i.source == source && i.name == name)
+            .map(|i| i.mode)
+    };
+    let status = match (book, mode) {
+        (_, None) => "no",
+        (true, Some(Mode::Link)) => "subscribed (live links)",
+        (true, Some(Mode::Copy)) => "subscribed (copies)",
+        (false, Some(Mode::Link)) => "live link",
+        (false, Some(Mode::Copy)) => "copy",
+    };
     println!(
-        "{qualified} ({kind})\n{}\nSource: {} (live)",
-        clean(&description),
-        clean(&source.to_string_lossy())
+        "{}  {}\n",
+        ui.style(STRONG, &qualified),
+        ui.style(DIM, kind)
     );
+    ui.paragraph(&description);
+    println!();
+    ui.field("Registry", qualified.split_once('/').unwrap().0);
+    ui.location("Source", &source);
+    ui.field("Revision", "live");
+    ui.field("Installed", status);
+    if let Some(rev) = state.copy_revisions.get(&source)
+        && mode == Some(Mode::Copy)
+    {
+        ui.field("Copy revision", rev);
+    }
     if let Some(license) = info.license {
-        println!("License: {}", clean(&license));
+        ui.field("License", &license);
     }
     if !info.reasons.is_empty() {
-        println!("Included skills:");
+        println!(
+            "\n{}",
+            ui.style(STRONG, &format!("Included skills ({})", info.reasons.len()))
+        );
+        let rows = info
+            .reasons
+            .into_iter()
+            .map(|(member, reasons)| {
+                let desc = catalog.description(&member).unwrap_or_default();
+                (member.clone(), format!("{} · {desc}", reasons.join(", ")))
+            })
+            .collect::<Vec<_>>();
+        print!("{}", ui.results(&rows, ""));
     }
-    for (member, reasons) in info.reasons {
-        println!("  {member} ({})", reasons.join(", "));
+    let total = info.files.len();
+    println!("\n{}", ui.style(STRONG, &format!("Files ({total})")));
+    let limit = if ui.full { total } else { 5 };
+    for path in info.files.iter().take(limit) {
+        println!("  {}", ui.path(path));
     }
-    println!("Files:");
-    for path in info.files {
-        println!("  {}", clean(&path.to_string_lossy()));
+    if total > limit {
+        println!("  … {} more", total - limit);
     }
     for path in info.excluded {
-        println!("  excluded: {}", clean(&path.to_string_lossy()));
+        println!("  Excluded  {}", ui.path(&path));
     }
-    if let Some(text) = info.instructions {
-        println!("Instructions:");
+    if ui.full
+        && let Some(text) = info.instructions
+    {
+        println!("\n{}", ui.style(STRONG, "Instructions"));
         for line in text.lines() {
             println!("{}", clean(line));
         }
+    } else if !ui.full && (total > limit || kind == "skill") {
+        ui.hint(&format!(
+            "Run shelfr show {qualified} --full for full details."
+        ));
+    }
+    if mode.is_none() {
+        ui.hint(&format!("Run shelfr add {qualified} to install."));
     }
     Ok(())
 }
 
-pub(super) fn execute(command: Command, json: bool, interactive: bool) -> Result<(), Error> {
+pub(super) fn execute(command: Command, ui: &Ui) -> Result<(), Error> {
     let home = std::env::home_dir()
         .ok_or_else(|| Error::Unavailable("home directory unavailable".into()))?;
-    let config = Registries::load(&Paths::for_home(&home))?;
+    let paths = Paths::for_home(&home);
+    let config = Registries::load(&paths)?;
     match command {
-        Command::Registry(action) => registry(action, config, json),
-        Command::Search { query } => search(&config, query, json),
-        Command::Show { item } => show(&config, &item, json, interactive),
+        Command::Registry(action) => registry(action, config, ui),
+        Command::Search { query } => search(&config, query, ui),
+        Command::Show { item } => show(&config, &item, ui, &paths),
         _ => unreachable!("only catalog commands reach local dispatch"),
     }
 }

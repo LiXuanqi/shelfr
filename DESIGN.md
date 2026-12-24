@@ -1,6 +1,6 @@
 # Shelfr technical design
 
-**Draft 0.7 · Rust CLI · v1**
+**Draft 0.8 · Rust CLI · v1**
 
 Shelfr installs agent skills for one user in `~/.agents/skills/`. Local directories default to live symlinks. Public GitHub repositories default to independent copies. These defaults apply to individual skills, skillbooks, and registry snapshots.
 
@@ -68,6 +68,14 @@ Handle help and version before loading registries or starting the terminal. Bare
 
 For `add --all`, use the specified alias or infer a single connected registry. Prompt for exactly one when several exist. With none, return a registration hint. Reject named items alongside `--all` and reject `add --registry` without `--all`. Exit 2 for missing decisions and for interactive-only commands without a terminal or with `--json`, including `browse --json`. Validate arguments before network access or recovery.
 
+### Static terminal rendering (M3e)
+
+Keep formatting in `src/cli/`. Construct one presentation context per invocation from the global flags, stream capabilities, terminal width and home path. Check stdout and stderr independently. Keep prompt eligibility separate from output styling. Render text from the same catalog, inspection, state and plan objects used for JSON. Preserve existing serializers. The interactive browser remains a separate M6 concern.
+
+Measure visible cells before applying styles. Render compact tables only when their columns fit. Otherwise stack fields, wrap prose, and preserve identifiers and paths. Trim a home directory only at a path boundary. Treat control sequences from catalogs as data. Mark actions with both symbols and words. Summarize shared plan metadata once, keep safety details visible, and provide the original per-entry paths in expanded output. Derive installation status from local records using the canonical source and request kind, including subscribed books.
+
+Use deterministic snapshots of plain layouts and process tests for pipes, ANSI settings, quiet and verbose modes, JSON parity and diagnostics. Verify real terminal rendering with disposable homes at multiple widths. Keep CLI styles independent of the future full-screen browser.
+
 ## Proposed dependencies
 
 | Purpose | Crates | Why |
@@ -76,7 +84,8 @@ For `add --all`, use the specified alias or infer a single connected registry. P
 | Data formats | `serde`, `toml`, `serde_json` | Typed registry documents, local records, GitHub responses, and JSON output |
 | Skill front matter | `serde-saphyr` | YAML parsing with explicit input and nesting limits |
 | Errors | `thiserror` | Match errors by kind and preserve underlying causes |
-| Terminal | `ratatui`, `crossterm` | Split views, previews, keyboard events, and terminal control |
+| Static CLI | Clap styles, `terminal_size`, `unicode-width`, `textwrap` | Detect stream width, measure cells and wrap text before styling |
+| Terminal browser | `ratatui`, `crossterm` | Split views, previews, keyboard events, and terminal control |
 | HTTP | `ureq` with rustls | Blocking HTTPS with timeouts and no external HTTP client |
 | GitHub archives | `flate2`, `tar` | Stream gzip and inspect each archive entry before writing it |
 | Staging and integrity | `tempfile`, `sha2` | Temporary directories on the destination filesystem and SHA-256 file digests |

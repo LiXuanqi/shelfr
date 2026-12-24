@@ -1,14 +1,17 @@
 mod local;
 mod manage;
-use clap::{CommandFactory, Parser, Subcommand, error::ErrorKind};
-use std::{
-    io::{self, IsTerminal},
-    path::PathBuf,
-    process::ExitCode,
-};
+mod output;
+
+use clap::{ColorChoice, CommandFactory, FromArgMatches, Parser, Subcommand, error::ErrorKind};
+use output::{BAD, Ui, WARN};
+use std::{path::PathBuf, process::ExitCode};
 
 #[derive(Parser)]
-#[command(version, about = "Manage local registries and inspect agent skills")]
+#[command(
+    version,
+    after_help = "Examples:\n  shelfr registry add ./skills-repo\n  shelfr search writing\n  shelfr show unslop --full\n  shelfr add --all --dry-run",
+    about = "Find, install and manage agent skills and skillbooks"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
@@ -18,6 +21,18 @@ struct Cli {
     /// Work entirely from local data.
     #[arg(long, global = true)]
     offline: bool,
+    /// Expand descriptions, instructions and installation details.
+    #[arg(long, global = true)]
+    full: bool,
+    /// Hide routine messages while keeping results, safety reviews and prompts.
+    #[arg(short, long, global = true, conflicts_with = "verbose")]
+    quiet: bool,
+    /// Show operational details, full paths and elapsed time.
+    #[arg(short, long, global = true)]
+    verbose: bool,
+    /// Control ANSI styling. Auto respects NO_COLOR.
+    #[arg(long, global = true, value_enum, default_value = "auto")]
+    color: clap::ColorChoice,
 }
 
 #[derive(Subcommand)]
@@ -39,47 +54,78 @@ enum Command {
     Remove(manage::RemoveArgs),
 }
 
+// Clap renders help and parsing errors before the typed flags are available.
+fn command() -> clap::Command {
+    let args: Vec<_> = std::env::args_os()
+        .skip(1)
+        .take_while(|arg| arg != "--")
+        .collect();
+    let mut color = ColorChoice::Auto;
+    for (i, arg) in args.iter().enumerate() {
+        if arg == "--json" {
+            color = ColorChoice::Never;
+            break;
+        }
+        let value = if arg == "--color" {
+            args.get(i + 1).and_then(|v| v.to_str())
+        } else {
+            arg.to_str().and_then(|v| v.strip_prefix("--color="))
+        };
+        if let Some(v) = value.and_then(|v| v.parse().ok()) {
+            color = v;
+        }
+    }
+    Cli::command().color(color)
+}
 fn usage_error(message: &str) -> ! {
-    Cli::command()
-        .error(ErrorKind::InvalidValue, message)
-        .exit()
+    command().error(ErrorKind::InvalidValue, message).exit()
 }
 
 pub fn run() -> ExitCode {
-    let cli = Cli::parse();
-    let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
-    let interactive = terminal && !cli.json;
+    let cli = Cli::from_arg_matches(&command().get_matches()).unwrap_or_else(|e| e.exit());
+    let ui = Ui::new(&cli);
+    let start = std::time::Instant::now();
     let result = match cli.command {
         None => {
-            Cli::command().print_help().expect("cannot print help");
+            command().print_help().expect("cannot print help");
             return ExitCode::SUCCESS;
         }
         Some(command @ (Command::Registry(_) | Command::Show { .. } | Command::Search { .. })) => {
-            local::execute(command, cli.json, interactive)
+            local::execute(command, &ui)
         }
         Some(Command::Browse { directory }) => {
-            if cli.json || !terminal {
+            if !ui.interactive {
                 usage_error("browse requires a terminal and cannot be used with --json");
             }
             let directory = directory.unwrap_or_else(|| PathBuf::from("."));
             shelfr::discover(&directory).map(|catalog| {
                 if catalog.skipped_root {
-                    eprintln!("warning: skipped root SKILL.md because a collection exists");
+                    ui.diagnostic(
+                        WARN,
+                        "warning:",
+                        "skipped root SKILL.md because a collection exists",
+                    );
                 }
                 if catalog.skills.is_empty() {
                     println!("No skills found.");
                 }
-                for (name, description) in catalog.entries() {
-                    println!("{}\t{}", name, local::clean(description));
-                }
+                let (books, skills): (Vec<_>, Vec<_>) = catalog
+                    .entries()
+                    .map(|(n, d)| (n, d.to_string()))
+                    .partition(|(n, _)| n.starts_with('@'));
+                ui.section("SKILLBOOKS", &books, "");
+                ui.section("SKILLS", &skills, "");
             })
         }
-        Some(cmd) => manage::run(cmd, cli.json, interactive),
+        Some(cmd) => manage::run(cmd, &ui),
     };
+    if cli.verbose && !cli.json {
+        eprintln!("Elapsed {:.1} ms", start.elapsed().as_secs_f64() * 1000.);
+    }
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("error: {}", local::clean(&err.to_string()));
+            ui.diagnostic(BAD, "error:", &err.to_string());
             if matches!(err, shelfr::Error::Input(_)) {
                 ExitCode::from(2)
             } else {

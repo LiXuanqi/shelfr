@@ -479,3 +479,27 @@ fn one_conflict_blocks_adoption_and_new_installs() {
         assert!(!sb.state().exists());
     }
 }
+
+#[test]
+fn quiet_preserves_adoption_review_and_refuses_missing_consent() {
+    let sb = Sandbox::new();
+    let dir = sb.dest("unslop");
+    fs::create_dir_all(&dir).unwrap();
+    fs::copy(
+        sb.source.path().join("skills/unslop/SKILL.md"),
+        dir.join("SKILL.md"),
+    )
+    .unwrap();
+    let (review, err) = sb.command(&["add", "--copy", "@writing", "--yes", "-q"], 2);
+    assert!(review.contains("Eligible for adoption") && review.contains("technical-writing"));
+    assert!(err.contains("--adopt"));
+    assert!(!sb.state().exists());
+    let (out, _) = sb.command(&["add", "--copy", "@writing", "--adopt", "--yes", "-q"], 0);
+    assert!(out.contains("↳ Adopt") && !out.contains("✓"));
+    assert!(
+        sb.command(&["show", "@writing"], 0)
+            .0
+            .contains("subscribed (copies)")
+    );
+    assert!(sb.command(&["list"], 0).0.contains("@writing"));
+}

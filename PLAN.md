@@ -1,8 +1,8 @@
 # Shelfr implementation plan
 
-**Draft 0.5 · Milestones for v1 · M1 through M3d complete**
+**Draft 0.6 · Milestones for v1 · M1 through M3e complete**
 
-This plan follows SPEC.md draft 0.8 and DESIGN.md draft 0.7. The first useful result is a local catalog that can inspect xstack without changing it. The first personal installation comes after the planner, rollback, and recovery tests pass.
+This plan follows SPEC.md draft 0.9 and DESIGN.md draft 0.8. The first useful result is a local catalog that can inspect xstack without changing it. The first personal installation comes after the planner, rollback, and recovery tests pass.
 
 ## Milestones at a glance
 
@@ -108,6 +108,20 @@ Use `shelfr add --all --registry xstack --dry-run` to review candidates. Interac
 
 See [the playground instructions](README.md#try-it-in-a-disposable-home) for the session walkthrough and isolation limits.
 
+### M3e. Terminal output and CLI polish
+
+**Goal.** Make every local CLI operation readable in scrollback while preserving scripts and installation safety.
+
+- [x] Share terminal detection, semantic styles, Unicode layout, and global presentation flags.
+- [x] Align search and browse results, separate books, highlight matches, and improve inspection, registries and installed lists.
+- [x] Group installation and removal reviews, show shared ownership, conflicts, adoption, confirmations and results.
+- [x] Improve error guidance, warnings, empty states and help.
+- [x] Test snapshots, narrow and wide output, color preferences, pipes and JSON compatibility.
+
+**Exit check.** Try the local xstack catalog and writing book in disposable homes. Verify readable terminal output and complete piped data. Confirm quiet mode preserves review and consent. Keep the interactive browser in M6.
+
+**M3e verification.** All 52 tests passed locally on macOS. Formatting, Clippy and diff checks passed. Plain-text snapshots cover aligned and stacked layouts. Process tests cover unabridged pipes, styling, JSON compatibility and quiet adoption. Trials in disposable homes used the writing fixture and a copy of xstack. Terminal checks at 40, 60, 80, 100 and 120 columns verified search, full inspection and color choices. Quiet mode preserved both consent prompts and cancelled safely on either decline.
+
 ## M4. Public GitHub sources and caching
 
 **Goal.** Install from a direct GitHub reference without Git, sign-in, or permanent registry registration.
@@ -157,7 +171,7 @@ See [the playground instructions](README.md#try-it-in-a-disposable-home) for the
 
 ## Acceptance coverage
 
-IDs follow the order of the 46 rows in the release acceptance table of SPEC.md draft 0.8. Each row below names the first milestone that can verify the complete scenario. Test earlier pieces as soon as they exist. M7 reruns the entire set.
+IDs follow the order of the 46 rows in the release acceptance table of SPEC.md draft 0.9. Each row below names the first milestone that can verify the complete scenario. Test earlier pieces as soon as they exist. M7 reruns the entire set.
 
 | Milestone | Scenario IDs | Coverage |
 | --- | --- | --- |
