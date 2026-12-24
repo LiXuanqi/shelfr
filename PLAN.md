@@ -1,6 +1,6 @@
 # Shelfr implementation plan
 
-**Draft 0.4 · Milestones for v1 · M1 through M3a complete**
+**Draft 0.5 · Milestones for v1 · M1 through M3d complete**
 
 This plan follows SPEC.md draft 0.8 and DESIGN.md draft 0.7. The first useful result is a local catalog that can inspect xstack without changing it. The first personal installation comes after the planner, rollback, and recovery tests pass.
 
@@ -10,7 +10,7 @@ This plan follows SPEC.md draft 0.8 and DESIGN.md draft 0.7. The first useful re
 | --- | --- | --- |
 | M1. Foundation and discovery | Shelfr recognizes the four skills in a clean xstack fixture. | Pinned Rust toolchain |
 | M2. Local catalog | Connect a directory, search it, and inspect a skillbook. | M1 |
-| M3. Local installation | Preview, install, adopt, and remove local skills safely. | M2 |
+| M3. Local installation | Preview, install, adopt, and remove local skills safely in a disposable playground. | M2 |
 | M4. GitHub and cache | Browse and install a public skillbook by direct reference, then work offline. | M3 |
 | M5. Updates and diagnostics | Update a registry as one revision and explain every change. | M3 and M4 |
 | M6. Terminal browser | Select skills interactively and review the same plan as the CLI. | M2 through M5 |
@@ -92,6 +92,21 @@ Use `shelfr add`, `shelfr list`, and `shelfr remove` for local installations. No
 In a disposable home using the local xstack checkout, pressing Enter at the adoption prompt or declining the ordinary confirmation cancelled the whole plan. Approving both preserved the existing unslop link and installed three new links. Repeating the install and removing all four skills offline preserved checkout contents and agent instructions. The real home was left untouched.
 
 Use `shelfr add --all --registry xstack --dry-run` to review candidates. Interactive adoption defaults to no. Noninteractive adoption requires both `--adopt` and `--yes`.
+
+### M3d. Developer experience and local trials
+
+**Goal.** Make local development and a complete CLI trial repeatable from a fresh checkout, without a personal registry or Docker.
+
+- [x] Provide mise tasks for formatting and lint checks, the full test suite, the interactive playground, and focused end-to-end tests.
+- [x] Launch a shell with a disposable home, a copied source, and the local binary. Support the writing fixture and a copy of xstack. Clean up on exit.
+- [x] Drive the built CLI from registration through preview, installation, inspection and offline removal. Verify shared ownership, live links, independent copies and protection of edited files.
+- [x] Review the implementation, consolidate duplicated test and CLI plumbing, and document how to repeat the checks.
+
+**Exit check.** Run all four tasks. Verify that the playground cleans up, the original sources stay unchanged, and automated tests never need a personal checkout. Keep Docker optional.
+
+**M3d verification.** All 45 tests passed locally on macOS through `mise run test`, including the two workflows in `mise run e2e`. Formatting and Clippy passed through `mise run check`. Interactive trials of `mise run playground` and `mise run playground -- ../xstack` verified preview, installation, live edits, unchanged source files and cleanup on exit. CI is configured for Linux and macOS. Remote runs are pending.
+
+See [the playground instructions](README.md#try-it-in-a-disposable-home) for the session walkthrough and isolation limits.
 
 ## M4. Public GitHub sources and caching
 

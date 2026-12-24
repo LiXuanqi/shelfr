@@ -48,58 +48,43 @@ fn usage_error(message: &str) -> ! {
 pub fn run() -> ExitCode {
     let cli = Cli::parse();
     let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
-    match cli.command {
+    let interactive = terminal && !cli.json;
+    let result = match cli.command {
         None => {
             Cli::command().print_help().expect("cannot print help");
-            ExitCode::SUCCESS
+            return ExitCode::SUCCESS;
         }
         Some(command @ (Command::Registry(_) | Command::Show { .. } | Command::Search { .. })) => {
-            match local::execute(command, cli.json, terminal && !cli.json) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(err) => {
-                    eprintln!("error: {}", local::clean(&err.to_string()));
-                    if matches!(err, shelfr::Error::Input(_)) {
-                        ExitCode::from(2)
-                    } else {
-                        ExitCode::FAILURE
-                    }
-                }
-            }
+            local::execute(command, cli.json, interactive)
         }
         Some(Command::Browse { directory }) => {
             if cli.json || !terminal {
                 usage_error("browse requires a terminal and cannot be used with --json");
             }
             let directory = directory.unwrap_or_else(|| PathBuf::from("."));
-            match shelfr::discover(&directory) {
-                Ok(catalog) => {
-                    if catalog.skipped_root {
-                        eprintln!("warning: skipped root SKILL.md because a collection exists");
-                    }
-                    if catalog.skills.is_empty() {
-                        println!("No skills found.");
-                    }
-                    for (name, description) in catalog.entries() {
-                        println!("{}\t{}", name, local::clean(description));
-                    }
-                    ExitCode::SUCCESS
+            shelfr::discover(&directory).map(|catalog| {
+                if catalog.skipped_root {
+                    eprintln!("warning: skipped root SKILL.md because a collection exists");
                 }
-                Err(err) => {
-                    eprintln!("error: {}", err.to_string().escape_debug());
-                    ExitCode::FAILURE
+                if catalog.skills.is_empty() {
+                    println!("No skills found.");
                 }
+                for (name, description) in catalog.entries() {
+                    println!("{}\t{}", name, local::clean(description));
+                }
+            })
+        }
+        Some(cmd) => manage::run(cmd, cli.json, interactive),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("error: {}", local::clean(&err.to_string()));
+            if matches!(err, shelfr::Error::Input(_)) {
+                ExitCode::from(2)
+            } else {
+                ExitCode::FAILURE
             }
         }
-        Some(cmd) => match manage::run(cmd, cli.json, terminal && !cli.json) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(err) => {
-                eprintln!("error: {}", local::clean(&err.to_string()));
-                if matches!(err, shelfr::Error::Input(_)) {
-                    ExitCode::from(2)
-                } else {
-                    ExitCode::FAILURE
-                }
-            }
-        },
     }
 }

@@ -1,0 +1,15 @@
+[tasks.check]
+description = "Check formatting and run Clippy with warnings denied"
+run = ["cargo fmt --all --check", "cargo clippy --locked --all-targets -- -D warnings"]
+
+[tasks.test]
+description = "Run all Rust tests, including the CLI workflows"
+run = "cargo test --locked --all-targets"
+
+[tasks.e2e]
+description = "Exercise the compiled CLI in disposable homes"
+run = "cargo test --locked --test e2e"
+
+[tasks.playground]
+description = "Try Shelfr in a disposable shell with a copied registry"
+run = "bash scripts/playground.sh"
