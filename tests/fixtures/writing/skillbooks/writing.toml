@@ -1,0 +1,4 @@
+format = 1
+name = "writing"
+description = "Edit prose and write technical documentation."
+skills = ["unslop", "technical-writing"]

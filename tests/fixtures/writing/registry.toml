@@ -1,0 +1,5 @@
+format = 1
+name = "xstack"
+
+[dependencies]
+x-mode = ["unslop", "technical-writing"]
