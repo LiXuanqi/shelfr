@@ -1,3 +1,11 @@
+[tasks.install]
+description = "Build and install the Shelfr CLI from this checkout"
+run = "cargo install --path . --locked"
+
+[tasks.uninstall]
+description = "Remove the Cargo-installed Shelfr CLI and keep skills and settings"
+run = "cargo uninstall shelfr"
+
 [tasks.check]
 description = "Check formatting and run Clippy with warnings denied"
 run = ["cargo fmt --all --check", "cargo clippy --locked --all-targets -- -D warnings"]

@@ -2,6 +2,29 @@
 
 Shelfr manages local agent skills and skillbooks. It installs live links by default and supports independent copies with `--copy`. GitHub sources are planned for M4.
 
+## Install locally
+
+With [mise](https://mise.jdx.dev/) and [Rust via rustup](https://rustup.rs/) available, run these commands from the Shelfr repository. The checkout pins the Rust toolchain in `rust-toolchain.toml`.
+
+```sh
+mise run install
+shelfr --version
+```
+
+This builds a release binary from the current checkout using `Cargo.lock`. Cargo installs it in `~/.cargo/bin` by default. Make sure that directory is on your `PATH`. Run `mise run install` again after updating the checkout to refresh the binary.
+
+Installing the CLI leaves your skills and registries unchanged. To connect a local collection and preview its skills, replace `~/dev/xstack` with your collection's path.
+
+```sh
+shelfr registry add ~/dev/xstack --as xstack
+shelfr search
+shelfr add --all --registry xstack --dry-run
+```
+
+To remove the CLI, run `mise run uninstall` from this repository. Your skills in `~/.agents/skills/` and Shelfr records in `~/.shelfr/` remain in place. If you also want to remove managed skills, use `shelfr remove` before uninstalling.
+
+Without mise, the equivalent commands are `cargo install --path . --locked` and `cargo uninstall shelfr`.
+
 ## Try it in a disposable home
 
 From this repository on macOS or Linux, with mise, Bash and the pinned Rust toolchain available, run
